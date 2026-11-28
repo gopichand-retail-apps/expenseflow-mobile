@@ -1,0 +1,31 @@
+# Dart and Flutter
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub/
+.pub-cache/
+build/
+coverage/
+*.iml
+.idea/
+.vscode/
+
+# Local Android, iOS and signing configuration
+**/local.properties
+**/.gradle/
+**/Pods/
+**/DerivedData/
+**/xcuserdata/
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+
+# Synthetic QA and private local artifacts
+.qa/
+*.sqlite*
+*.apk
+.env
+.env.*
+.DS_Store
+__pycache__/
