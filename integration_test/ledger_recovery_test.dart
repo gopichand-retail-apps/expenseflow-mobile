@@ -80,9 +80,11 @@ void main() {
       );
       expect(
         (await source.readLedger(
-          period: LedgerPeriod('2026-11'),
-          categoryId: travel.id,
-          currency: Currency.usd,
+          filter: LedgerFilter(
+            period: LedgerPeriod('2026-11'),
+            category: travel,
+            currency: Currency.usd,
+          ),
         )).map((item) => item.id),
         [corrected.id],
       );
@@ -91,6 +93,10 @@ void main() {
         corrected.id: corrected.revision,
         october.id: october.revision,
       });
+      await expectLater(
+        source.readSelection({corrected.id: attached.revision}),
+        throwsA(LedgerIssue.staleExpense),
+      );
       final csv = selectedExpensesCsv(selection);
       expect(csv, contains('"\'=Paper, ""Co""","Travel","USD",17.25,1725'));
       expect(csv, contains('"EUR",1.23,123'));
@@ -99,6 +105,40 @@ void main() {
       final backup = File('${root.path}/market.efbackup');
       await LedgerBackup(source, sourcePath).writeTo(backup);
       final restore = LedgerBackup(fresh, freshPath);
+      final legacy = File('${root.path}/schema-two-v1.efbackup');
+      final sourceRows = await source.withArchiveRows(
+        (rows) => rows.read().toList(),
+      );
+      final legacyPayload = utf8.encode(
+        jsonEncode({
+          'schema': 2,
+          'currencyExponents': {'USD': 2, 'EUR': 2, 'JPY': 0},
+          'tables': {
+            for (final table in ledgerTables.keys)
+              table: [
+                for (final row in sourceRows.where((row) => row.table == table))
+                  if (table == 'receipt')
+                    {
+                      ...row.fields,
+                      'data': base64Encode(row.fields['data'] as Uint8List),
+                    }
+                  else
+                    row.fields,
+              ],
+          },
+        }),
+      );
+      await legacy.writeAsBytes([
+        ...ascii.encode(
+          'ExpenseFlow Backup 1\n${sha256.convert(legacyPayload)}\n',
+        ),
+        ...legacyPayload,
+      ]);
+      final legacyPreview = await restore.stage(legacy);
+      expect(legacyPreview.preview.receiptCount, 1);
+      expect(legacyPreview.preview.totals[Currency.usd], 1725);
+      await legacyPreview.close();
+
       final preview = await restore.stage(backup);
       expect(preview.preview.bookName, book.book.name);
       expect(preview.preview.categoryCount, 2);
@@ -114,6 +154,14 @@ void main() {
 
       final invalid = File('${root.path}/damaged.efbackup');
       final damagedBytes = await backup.readAsBytes();
+      final partial = File('${root.path}/truncated.efbackup');
+      await partial.writeAsBytes(
+        damagedBytes.sublist(0, damagedBytes.length - 40),
+      );
+      await expectLater(
+        restore.stage(partial),
+        throwsA(LedgerIssue.invalidBackup),
+      );
       damagedBytes[damagedBytes.length - 2] ^= 1;
       await invalid.writeAsBytes(damagedBytes);
       await expectLater(
@@ -124,6 +172,16 @@ void main() {
 
       final staged = await restore.stage(backup);
       try {
+        const interrupted = FormatException('Synthetic cancellation');
+        await expectLater(
+          staged.commit(
+            progress: (done, total) {
+              if (done == total) throw interrupted;
+            },
+          ),
+          throwsA(same(interrupted)),
+        );
+        expect(await fresh.readSetup(), isNull);
         final fault = await openDatabase(freshPath, singleInstance: false);
         try {
           await fault.execute(
@@ -148,11 +206,8 @@ void main() {
 
       await fresh.close();
       fresh = await SqliteLedger.open(freshPath);
-      final before = await source.snapshot(
-        maxRows: 20,
-        maxReceiptPayload: 10000,
-      );
-      final after = await fresh.snapshot(maxRows: 20, maxReceiptPayload: 10000);
+      final before = await _snapshot(source);
+      final after = await _snapshot(fresh);
       expect(after, before);
       final restored = (await fresh.readLedger()).singleWhere(
         (item) => item.id == corrected.id,
@@ -167,10 +222,7 @@ void main() {
         LedgerBackup(fresh, freshPath).stage(invalid),
         throwsA(LedgerIssue.invalidBackup),
       );
-      expect(
-        await fresh.snapshot(maxRows: 20, maxReceiptPayload: 10000),
-        before,
-      );
+      expect(await _snapshot(fresh), before);
       await fresh.deleteExpense(restored);
       expect(await fresh.readReceipt(restored.receiptId!), isNull);
       expect(
@@ -249,10 +301,7 @@ void main() {
       } finally {
         await staged.close();
       }
-      expect(
-        await target.snapshot(maxRows: 10, maxReceiptPayload: 10000),
-        await migrated.snapshot(maxRows: 10, maxReceiptPayload: 10000),
-      );
+      expect(await _snapshot(target), await _snapshot(migrated));
     },
   );
 }
@@ -279,3 +328,8 @@ Future<Directory> _workspace(String prefix) async {
 final Uint8List _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
 );
+
+Future<List<Map<String, Object?>>> _snapshot(SqliteLedger ledger) =>
+    ledger.withArchiveRows(
+      (rows) => rows.read().map((row) => {row.table: row.fields}).toList(),
+    );

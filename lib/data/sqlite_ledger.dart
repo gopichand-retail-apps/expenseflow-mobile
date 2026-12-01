@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 import '../domain/ledger.dart';
 import '../domain/ledger_values.dart';
 import '../domain/receipt.dart';
+import 'ledger_archive_rows.dart';
 import 'schema.dart';
 
 final class SqliteLedger implements LedgerRepository {
@@ -36,57 +37,44 @@ final class SqliteLedger implements LedgerRepository {
 
   Future<void> close() => _db.close();
 
-  Future<Map<String, List<Map<String, Object?>>>> snapshot({
-    required int maxRows,
-    required int maxReceiptPayload,
+  Future<T> withArchiveRows<T>(Future<T> Function(ArchiveRows) read) =>
+      _storage(() => _db.transaction((txn) => read(ArchiveRows(txn))));
+
+  Future<void> restoreRows(
+    Stream<ArchiveRow> rows, {
+    bool validating = false,
   }) => _storage(
     () => _db.transaction((txn) async {
-      final tables = <String, List<Map<String, Object?>>>{};
-      var remaining = maxRows;
-      for (final table in ledgerTables.keys) {
-        final count = Sqflite.firstIntValue(
-          await txn.rawQuery('SELECT COUNT(*) FROM $table'),
-        )!;
-        remaining -= count;
-        if (remaining < 0) throw LedgerIssue.fileTooLarge;
-        if (table != 'receipt') {
-          tables[table] = await txn.query(table, orderBy: 'id');
+      if (await _readBook(txn) != null) throw LedgerIssue.bookExists;
+      try {
+        await insertArchiveRows(txn, rows);
+      } on DatabaseException catch (error) {
+        const sqliteConstraint = 19;
+        if (validating &&
+            ((error.getResultCode() ?? 0) & 255) == sqliteConstraint) {
+          throw LedgerIssue.invalidBackup;
         }
+        rethrow;
       }
-      final receiptBytes = Sqflite.firstIntValue(
-        await txn.rawQuery(
-          'SELECT COALESCE(SUM(length(data)), 0) FROM receipt',
-        ),
-      )!;
-      if (receiptBytes > maxReceiptPayload) throw LedgerIssue.fileTooLarge;
-      final receipts = await txn.query(
-        'receipt',
-        columns: ['id', 'expense_id', 'mime', 'sha256'],
-        orderBy: 'id',
-      );
-      tables['receipt'] = [
-        for (final row in receipts)
-          {...row, 'data': await _receiptBytes(txn, row['id'] as String)},
-      ];
-      return tables;
     }),
   );
 
-  Future<void> restoreSnapshot(
-    Map<String, List<Map<String, Object?>>> tables,
-  ) => _storage(
+  Future<({Book book, Map<String, int> counts, Map<Currency, int> totals})>
+  archiveSummary() => _storage(
     () => _db.transaction((txn) async {
-      if (await _readBook(txn) != null) throw LedgerIssue.bookExists;
-      final batch = txn.batch();
-      for (final table in ledgerTables.keys) {
-        for (final row in tables[table] ?? const <Map<String, Object?>>[]) {
-          batch.insert(table, row);
-        }
-      }
-      await batch.commit(noResult: true);
-      if ((await txn.rawQuery('PRAGMA foreign_key_check')).isNotEmpty) {
-        throw LedgerIssue.invalidBackup;
-      }
+      final book = await _requireBook(txn);
+      final counts = await ArchiveRows(txn).counts();
+      final totals = await txn.rawQuery(
+        'SELECT currency, SUM(minor_units) AS total FROM expense GROUP BY currency ORDER BY currency',
+      );
+      return (
+        book: book,
+        counts: counts,
+        totals: {
+          for (final row in totals)
+            Currency.fromCode(row['currency'] as String): row['total'] as int,
+        },
+      );
     }),
   );
 
@@ -135,32 +123,80 @@ final class SqliteLedger implements LedgerRepository {
   @override
   Future<List<Expense>> readLedger({
     ExpenseCursor? after,
-    LedgerPeriod? period,
-    String? categoryId,
-    Currency? currency,
+    LedgerFilter filter = const LedgerFilter(),
   }) => _storage(() async {
     final book = await _readBook(_db);
     if (book == null) return [];
+    return _readLedgerPage(_db, book.id, filter, after);
+  });
+
+  Future<List<Expense>> _readLedgerPage(
+    DatabaseExecutor db,
+    String bookId,
+    LedgerFilter filter,
+    ExpenseCursor? after,
+  ) async {
+    final scope = _expenseScope(bookId, filter);
     final boundary = after == null
         ? ''
         : ' AND (e.business_date < ? OR (e.business_date = ? AND e.id < ?))';
-    final rows = await _db.rawQuery(
-      '$_expenseSelect WHERE e.book_id = ?$boundary '
-      '${period == null ? '' : 'AND e.business_date BETWEEN ? AND ? '}'
-      '${categoryId == null ? '' : 'AND e.category_id = ? '}'
-      '${currency == null ? '' : 'AND e.currency = ? '}'
+    final rows = await db.rawQuery(
+      '$_expenseSelect WHERE ${scope.sql}$boundary '
       'ORDER BY e.business_date DESC, e.id DESC LIMIT ?',
       [
-        book.id,
+        ...scope.args,
         if (after != null) ...[after.date.iso, after.date.iso, after.id],
-        if (period != null) ...[period.first, period.last],
-        ?categoryId,
-        if (currency != null) currency.code,
         ledgerPageSize,
       ],
     );
     return rows.map(_expense).toList(growable: false);
-  });
+  }
+
+  ({String sql, List<Object> args}) _expenseScope(
+    String bookId,
+    LedgerFilter filter,
+  ) {
+    final period = filter.period;
+    final category = filter.category;
+    final currency = filter.currency;
+    return (
+      sql: [
+        'e.book_id = ?',
+        if (period != null) 'e.business_date BETWEEN ? AND ?',
+        if (category != null) 'e.category_id = ?',
+        if (currency != null) 'e.currency = ?',
+        if (filter.merchant.isNotEmpty)
+          'instr(lower(e.merchant), lower(?)) > 0',
+      ].join(' AND '),
+      args: [
+        bookId,
+        if (period != null) ...[period.first, period.last],
+        if (category != null) category.id,
+        if (currency != null) currency.code,
+        if (filter.merchant.isNotEmpty) filter.merchant,
+      ],
+    );
+  }
+
+  @override
+  Future<void> visitPeriod(
+    LedgerFilter filter,
+    Future<void> Function(List<Expense>) visit,
+  ) => _storage(
+    () => _db.transaction((txn) async {
+      if (filter.period == null) {
+        throw ArgumentError('Expected a reporting period');
+      }
+      final book = await _requireBook(txn);
+      ExpenseCursor? after;
+      while (true) {
+        final rows = await _readLedgerPage(txn, book.id, filter, after);
+        if (rows.isNotEmpty) await visit(rows);
+        if (rows.length < ledgerPageSize) return;
+        after = (date: rows.last.draft.date, id: rows.last.id);
+      }
+    }),
+  );
 
   @override
   Future<Expense> saveExpense(String id, ExpenseDraft draft) => _storage(
@@ -214,17 +250,21 @@ final class SqliteLedger implements LedgerRepository {
   );
 
   @override
-  Future<List<CategoryTotal>> review(LedgerPeriod period) => _storage(() async {
+  Future<List<CategoryTotal>> review(
+    LedgerPeriod period, {
+    String merchant = '',
+  }) => _storage(() async {
     final book = await _requireBook(_db);
-    final rows = await _db.rawQuery(
-      '''
+    final scope = _expenseScope(
+      book.id,
+      LedgerFilter(period: period, merchant: merchant),
+    );
+    final rows = await _db.rawQuery('''
       SELECT c.id, c.name, c.archived, e.currency, SUM(e.minor_units) AS minor_units, COUNT(*) AS count
       FROM expense e JOIN category c ON c.book_id = e.book_id AND c.id = e.category_id
-      WHERE e.book_id = ? AND e.business_date BETWEEN ? AND ?
+      WHERE ${scope.sql}
       GROUP BY e.currency, c.id ORDER BY e.currency, c.normalized_name, c.id
-    ''',
-      [book.id, period.first, period.last],
-    );
+    ''', scope.args);
     return [
       for (final row in rows)
         (

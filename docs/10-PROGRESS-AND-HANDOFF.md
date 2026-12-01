@@ -1,6 +1,6 @@
 # ExpenseFlow progress and handoff
 
-The owner approved the V3 design on November 24, 2026 and selected ExpenseFlow for implementation in its own directory. This repository is on `main` without a configured remote or first commit. The November 28 production work orders prioritize private recovery and preparation for an Android candidate.
+The owner approved the V3 design on November 24, 2026 and selected ExpenseFlow for implementation in its own directory. V6 and V7 use `origin/main` revision `507ee0b9c01e349e99ab4a9b4424bc338d200280` as their baseline. The V7 store build uses a disposable local release identity. See release evidence for artifact provenance, native recovery and the remaining Play gates.
 
 ## Input provenance
 

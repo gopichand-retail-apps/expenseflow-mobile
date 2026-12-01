@@ -99,19 +99,54 @@ final class LedgerPeriod {
   String get last => '$month-31';
 }
 
+final class LedgerFilter {
+  const LedgerFilter({
+    this.period,
+    this.category,
+    this.currency,
+    this.merchant = '',
+  });
+
+  final LedgerPeriod? period;
+  final Category? category;
+  final Currency? currency;
+  final String merchant;
+
+  bool includes(Expense expense) {
+    final draft = expense.draft;
+    final month = period?.month;
+    return (month == null || draft.date.iso.startsWith('$month-')) &&
+        (category == null || draft.categoryId == category!.id) &&
+        (currency == null || draft.amount.currency == currency) &&
+        _foldAscii(draft.merchant).contains(_foldAscii(merchant));
+  }
+
+  // SQLite's built-in lower() folds only ASCII. Match its literal search here.
+  static final _asciiUppercase = RegExp('[A-Z]');
+  static String _foldAscii(String value) => value.replaceAllMapped(
+    _asciiUppercase,
+    (match) => match[0]!.toLowerCase(),
+  );
+}
+
 abstract interface class LedgerRepository {
   Future<LedgerSetup?> readSetup();
   Future<LedgerSetup> createBook(BookSetup setup);
   Future<List<Expense>> readLedger({
     ExpenseCursor? after,
-    LedgerPeriod? period,
-    String? categoryId,
-    Currency? currency,
+    LedgerFilter filter = const LedgerFilter(),
   });
   Future<Expense> saveExpense(String id, ExpenseDraft draft);
   Future<Expense> editExpense(Expense previous, ExpenseDraft draft);
   Future<void> deleteExpense(Expense previous);
-  Future<List<CategoryTotal>> review(LedgerPeriod period);
+  Future<List<CategoryTotal>> review(
+    LedgerPeriod period, {
+    String merchant = '',
+  });
+  Future<void> visitPeriod(
+    LedgerFilter filter,
+    Future<void> Function(List<Expense>) visit,
+  );
   Future<List<Category>> readCategories();
   Future<void> saveCategory(
     String name, {

@@ -22,8 +22,25 @@ class RecoveryPage extends StatefulWidget {
 class _RecoveryPageState extends State<RecoveryPage> {
   static const _documents = DeviceDocuments();
   bool _busy = false;
+  bool _cancelRequested = false;
+  Copy? _phase;
+  double? _progress;
   Copy? _status;
   LedgerIssue? _issue;
+
+  void _showPhase(Copy? phase) {
+    if (mounted) {
+      setState(() {
+        _phase = phase;
+        _progress = null;
+      });
+    }
+  }
+
+  void _rowsProcessed(int done, int total) {
+    if (_cancelRequested) throw const _RecoveryCanceled();
+    if (mounted) setState(() => _progress = done / total);
+  }
 
   Future<void> _run(Future<void> Function(Directory) task) async {
     if (_busy) return;
@@ -31,6 +48,7 @@ class _RecoveryPageState extends State<RecoveryPage> {
       _busy = true;
       _issue = null;
       _status = null;
+      _cancelRequested = false;
     });
     try {
       final directory = await privateTransferDirectory(
@@ -41,12 +59,25 @@ class _RecoveryPageState extends State<RecoveryPage> {
       } finally {
         await directory.delete(recursive: true);
       }
+    } on _RecoveryCanceled {
+      if (mounted) setState(() => _status = Copy.transferCanceled);
     } on LedgerIssue catch (issue) {
       if (mounted) setState(() => _issue = issue);
-    } on FileSystemException {
-      if (mounted) setState(() => _issue = LedgerIssue.fileUnavailable);
+    } on FileSystemException catch (error) {
+      if (mounted) {
+        setState(
+          () => _issue = error.osError?.errorCode == 28
+              ? LedgerIssue.storageUnavailable
+              : LedgerIssue.fileUnavailable,
+        );
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _phase = null;
+        });
+      }
     }
   }
 
@@ -63,25 +94,44 @@ class _RecoveryPageState extends State<RecoveryPage> {
     await _run((directory) async {
       final date = BusinessDate.fromLocalDate(DateTime.now()).iso;
       final file = File('${directory.path}/expenseflow-$date.efbackup');
-      await widget.backup.writeTo(file);
-      if (await _documents.save(file, mime: 'application/octet-stream') &&
-          mounted) {
-        setState(() => _status = Copy.backupSaved);
+      _showPhase(Copy.preparingBackup);
+      await widget.backup.writeTo(file, progress: _rowsProcessed);
+      if (!mounted) return;
+      _showPhase(Copy.savingBackup);
+      final saved = await _documents.save(
+        file,
+        mime: 'application/octet-stream',
+      );
+      if (mounted) {
+        setState(
+          () => _status = saved ? Copy.backupSaved : Copy.transferCanceled,
+        );
       }
     });
   }
 
   Future<void> _restore() => _run((directory) async {
     final file = File('${directory.path}/picked.efbackup');
-    if (!await _documents.pickInto(file, maxBytes: maxBackupBytes) ||
-        !mounted) {
+    _showPhase(Copy.copyingBackup);
+    final picked = await _documents.pickInto(file);
+    if (!mounted) return;
+    if (!picked) {
+      setState(() => _status = Copy.transferCanceled);
       return;
     }
-    final staged = await widget.backup.stage(file);
+    _showPhase(Copy.checkingBackup);
+    final staged = await widget.backup.stage(file, progress: _rowsProcessed);
     var restored = false;
     try {
-      if (!mounted || !await _preview(staged.preview) || !mounted) return;
-      await staged.commit();
+      await file.delete();
+      _showPhase(null);
+      if (!mounted) return;
+      if (!await _preview(staged.preview) || !mounted) {
+        if (mounted) setState(() => _status = Copy.transferCanceled);
+        return;
+      }
+      _showPhase(Copy.restoringBackup);
+      await staged.commit(progress: _rowsProcessed);
       restored = true;
     } finally {
       try {
@@ -104,9 +154,7 @@ class _RecoveryPageState extends State<RecoveryPage> {
               children: [
                 Text(preview.bookName),
                 Text(
-                  context.text(Copy.amount, {
-                    'currency': preview.currency.code,
-                  }),
+                  '${context.text(Copy.defaultCurrency)} · ${preview.currency.code}',
                 ),
                 Text(
                   context.text(Copy.backupCounts, {
@@ -160,18 +208,38 @@ class _RecoveryPageState extends State<RecoveryPage> {
                 onPressed: _busy ? null : _restore,
                 child: Text(context.text(Copy.chooseBackup)),
               ),
-              if (_busy)
+              if (_phase case final phase?) ...[
+                Semantics(liveRegion: true, child: Text(context.text(phase))),
                 LinearProgressIndicator(
-                  semanticsLabel: context.text(Copy.transferring),
+                  value: _progress,
+                  semanticsLabel: context.text(phase),
                 ),
+                if (phase == Copy.preparingBackup ||
+                    phase == Copy.checkingBackup ||
+                    phase == Copy.restoringBackup)
+                  TextButton(
+                    onPressed: _cancelRequested
+                        ? null
+                        : () => setState(() => _cancelRequested = true),
+                    child: Text(context.text(Copy.cancel)),
+                  ),
+              ],
               if (_status case final status?)
                 Semantics(liveRegion: true, child: Text(context.text(status))),
               if (_issue case final issue?)
-                IssueNotice(issueText(context, issue)),
+                IssueNotice(
+                  issue == LedgerIssue.storageUnavailable
+                      ? context.text(Copy.recoveryStorageUnavailable)
+                      : issueText(context, issue),
+                ),
             ],
           ),
         ),
       ),
     ),
   );
+}
+
+final class _RecoveryCanceled implements Exception {
+  const _RecoveryCanceled();
 }

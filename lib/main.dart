@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'data/device_documents.dart';
 import 'data/private_path.dart';
 import 'data/ledger_backup.dart';
 import 'data/sqlite_ledger.dart';
@@ -35,6 +36,7 @@ class _ExpenseFlowState extends State<ExpenseFlow> {
   LedgerController? _controller;
   LedgerBackup? _backup;
   bool _hidden = false;
+  bool _interruptedTransfer = false;
 
   @override
   void initState() {
@@ -59,6 +61,8 @@ class _ExpenseFlowState extends State<ExpenseFlow> {
     final controller = LedgerController(ledger);
     try {
       await controller.start();
+      _interruptedTransfer = await const DeviceDocuments()
+          .consumeInterruption();
     } catch (_) {
       controller.dispose();
       await ledger.close();
@@ -72,6 +76,29 @@ class _ExpenseFlowState extends State<ExpenseFlow> {
     _ledger = ledger;
     _controller = controller;
     _backup = LedgerBackup(ledger, path);
+  }
+
+  void _announceInterruption(BuildContext context) {
+    if (!_interruptedTransfer || _hidden) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!context.mounted || !_interruptedTransfer || _hidden) return;
+      _interruptedTransfer = false;
+      unawaited(
+        showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(context.text(Copy.transferInterruptedTitle)),
+            content: Text(context.text(Copy.transferInterrupted)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(context.text(Copy.dismissNotice)),
+              ),
+            ],
+          ),
+        ),
+      );
+    });
   }
 
   Future<void> _recovery(
@@ -154,6 +181,7 @@ class _ExpenseFlowState extends State<ExpenseFlow> {
             ),
           );
         }
+        _announceInterruption(context);
         return ListenableBuilder(
           listenable: controller,
           builder: (context, _) => controller.setup == null
