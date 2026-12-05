@@ -91,8 +91,15 @@ typedef CategoryTotal = ({
 
 final class LedgerPeriod {
   LedgerPeriod(this.month) {
-    BusinessDate.parse('$month-01');
+    if (!_monthPattern.hasMatch(month)) throw LedgerIssue.invalidMonth;
+    try {
+      BusinessDate.parse('$month-01');
+    } on LedgerIssue {
+      throw LedgerIssue.invalidMonth;
+    }
   }
+
+  static final _monthPattern = RegExp(r'^[0-9]{4}-[0-9]{2}$');
 
   final String month;
   String get first => '$month-01';

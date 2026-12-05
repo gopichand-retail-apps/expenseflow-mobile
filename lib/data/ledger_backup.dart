@@ -26,15 +26,30 @@ final class BackupPreview {
   final Map<Currency, int> totals;
 }
 
-final class LedgerBackup {
+abstract interface class BackupGateway {
+  String get ledgerPath;
+  Future<void> writeTo(File file, {ArchiveProgress? progress});
+  Future<StagedBackup> stage(File file, {ArchiveProgress? progress});
+}
+
+abstract interface class StagedBackup {
+  BackupPreview get preview;
+  Future<void> commit({ArchiveProgress? progress});
+  Future<void> close();
+}
+
+final class LedgerBackup implements BackupGateway {
   const LedgerBackup(this.ledger, this.ledgerPath);
 
   final SqliteLedger ledger;
+  @override
   final String ledgerPath;
 
+  @override
   Future<void> writeTo(File file, {ArchiveProgress? progress}) => ledger
       .withArchiveRows((rows) => writeArchive(file, rows, progress: progress));
 
+  @override
   Future<StagedRestore> stage(File file, {ArchiveProgress? progress}) async {
     final version = await _version(file);
     await checkRestoreSpace(await file.length());
@@ -92,14 +107,16 @@ final class LedgerBackup {
   }
 }
 
-final class StagedRestore {
+final class StagedRestore implements StagedBackup {
   StagedRestore._(this._target, this._staging, this._directory, this.preview);
 
   final SqliteLedger _target;
   final SqliteLedger _staging;
   final Directory _directory;
+  @override
   final BackupPreview preview;
 
+  @override
   Future<void> commit({ArchiveProgress? progress}) async {
     await checkRestoreSpace(
       await File('${_directory.path}/staging.sqlite').length(),
@@ -118,6 +135,7 @@ final class StagedRestore {
     );
   }
 
+  @override
   Future<void> close() async {
     try {
       await _staging.close();

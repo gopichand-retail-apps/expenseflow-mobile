@@ -99,4 +99,112 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets(
+    'switching currency from USD decimal to JPY retains text and focuses error',
+    (tester) async {
+      await _mount(tester, (_, _) async {
+        fail('Invalid JPY decimal reached repository');
+      });
+      await _fill(tester, '12.34');
+      await tester.tap(find.text('USD'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('JPY').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save on this device'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Enter a positive amount in the format shown.'),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<TextField>(_field('Amount (JPY)')).focusNode!.hasFocus,
+        isTrue,
+      );
+      expect(find.text('12.34'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'editing expense preserves archived category, requires confirmation and guards discard',
+    (tester) async {
+      final previous = Expense(
+        id: 'exp-edit',
+        draft: ExpenseDraft(
+          date: BusinessDate.parse('2026-11-10'),
+          amount: Money.parse(Currency.usd, '12.34'),
+          categoryId: 'archived-cat',
+          merchant: 'Old Merchant',
+          note: 'Initial note',
+        ),
+        categoryName: 'Archived Travel',
+        revision: 1,
+        createdAt: DateTime.utc(2026, 11, 10),
+      );
+      ExpenseDraft? committed;
+      final catalog = LedgerCopy.decode(
+        File('public/expenseflow.model.json').readAsStringSync(),
+      );
+      await tester.pumpWidget(
+        CopyScope(
+          copy: catalog,
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => Navigator.of(context).push<Expense>(
+                    MaterialPageRoute(
+                      builder: (_) => ExpenseFormPage(
+                        setup: _setup,
+                        previous: previous,
+                        save: (_, draft) async {
+                          committed = draft;
+                          return Expense(
+                            id: previous.id,
+                            draft: draft,
+                            categoryName: previous.categoryName,
+                            revision: 2,
+                            createdAt: previous.createdAt,
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit expense'), findsOneWidget);
+      expect(find.text('Archived Travel'), findsOneWidget);
+
+      await tester.enterText(_field('Amount (USD)'), '10.34');
+      await tester.pump();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Discard this draft?'), findsOneWidget);
+      await tester.tap(find.text('Keep editing'));
+      await tester.pumpAndSettle();
+      expect(find.text('10.34'), findsOneWidget);
+
+      await tester.tap(find.text('Save on this device'));
+      await tester.pumpAndSettle();
+      expect(find.text('Save these changes?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(committed, isNull);
+
+      await tester.tap(find.text('Save on this device'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save correction'));
+      await tester.pumpAndSettle();
+      expect(committed?.amount.minorUnits, 1034);
+      expect(committed?.categoryId, 'archived-cat');
+      expect(find.text('Open'), findsOneWidget);
+    },
+  );
 }

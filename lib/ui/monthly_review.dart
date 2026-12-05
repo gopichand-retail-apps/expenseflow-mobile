@@ -85,6 +85,7 @@ class _MonthlyReviewPageState extends State<MonthlyReviewPage> {
                     maxLength: maxMerchantLength,
                     decoration: InputDecoration(
                       labelText: context.text(Copy.merchantFilter),
+                      helperText: context.text(Copy.merchantFilterHelp),
                       counterText: '',
                     ),
                     onFieldSubmitted: (_) => _load(),

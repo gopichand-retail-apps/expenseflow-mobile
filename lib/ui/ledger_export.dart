@@ -15,6 +15,7 @@ Future<Copy> exportLedgerCsv(
   LedgerController controller,
   String ledgerPath, {
   required bool manual,
+  DeviceDocuments documents = const DeviceDocuments(),
 }) async {
   final scope = controller.scope;
   final directory = await privateTransferDirectory(ledgerPath);
@@ -35,7 +36,7 @@ Future<Copy> exportLedgerCsv(
         !await _confirmExport(context, preview, scope, manual)) {
       return Copy.transferCanceled;
     }
-    final saved = await const DeviceDocuments().save(file, mime: 'text/csv');
+    final saved = await documents.save(file, mime: 'text/csv');
     return saved ? Copy.csvSaved : Copy.transferCanceled;
   } finally {
     await directory.delete(recursive: true);

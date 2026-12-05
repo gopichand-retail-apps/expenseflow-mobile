@@ -10,17 +10,22 @@ import 'common.dart';
 import 'copy.dart';
 
 class RecoveryPage extends StatefulWidget {
-  const RecoveryPage({required this.backup, required this.hasBook, super.key});
+  const RecoveryPage({
+    required this.backup,
+    required this.hasBook,
+    this.documents = const DeviceDocuments(),
+    super.key,
+  });
 
-  final LedgerBackup backup;
+  final BackupGateway backup;
   final bool hasBook;
+  final DeviceDocuments documents;
 
   @override
   State<RecoveryPage> createState() => _RecoveryPageState();
 }
 
 class _RecoveryPageState extends State<RecoveryPage> {
-  static const _documents = DeviceDocuments();
   bool _busy = false;
   bool _cancelRequested = false;
   Copy? _phase;
@@ -65,11 +70,7 @@ class _RecoveryPageState extends State<RecoveryPage> {
       if (mounted) setState(() => _issue = issue);
     } on FileSystemException catch (error) {
       if (mounted) {
-        setState(
-          () => _issue = error.osError?.errorCode == 28
-              ? LedgerIssue.storageUnavailable
-              : LedgerIssue.fileUnavailable,
-        );
+        setState(() => _issue = fileSystemIssue(error));
       }
     } finally {
       if (mounted) {
@@ -82,6 +83,10 @@ class _RecoveryPageState extends State<RecoveryPage> {
   }
 
   Future<void> _backUp() async {
+    setState(() {
+      _issue = null;
+      _status = null;
+    });
     if (!await confirmAction(
           context,
           title: Copy.backupConsentTitle,
@@ -89,6 +94,7 @@ class _RecoveryPageState extends State<RecoveryPage> {
           action: Copy.chooseDestination,
         ) ||
         !mounted) {
+      if (mounted) setState(() => _status = Copy.transferCanceled);
       return;
     }
     await _run((directory) async {
@@ -98,7 +104,7 @@ class _RecoveryPageState extends State<RecoveryPage> {
       await widget.backup.writeTo(file, progress: _rowsProcessed);
       if (!mounted) return;
       _showPhase(Copy.savingBackup);
-      final saved = await _documents.save(
+      final saved = await widget.documents.save(
         file,
         mime: 'application/octet-stream',
       );
@@ -113,7 +119,7 @@ class _RecoveryPageState extends State<RecoveryPage> {
   Future<void> _restore() => _run((directory) async {
     final file = File('${directory.path}/picked.efbackup');
     _showPhase(Copy.copyingBackup);
-    final picked = await _documents.pickInto(file);
+    final picked = await widget.documents.pickInto(file);
     if (!mounted) return;
     if (!picked) {
       setState(() => _status = Copy.transferCanceled);

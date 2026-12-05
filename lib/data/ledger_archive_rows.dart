@@ -12,7 +12,7 @@ typedef ArchiveProgress = void Function(int done, int total);
 const archiveBatchSize = 128;
 const _receiptChunkSize = 256 * 1024;
 
-final class ArchiveRows {
+class ArchiveRows {
   const ArchiveRows(this._transaction);
   final Transaction _transaction;
 

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../data/device_documents.dart';
 import '../domain/ledger.dart';
 import '../domain/ledger_values.dart';
 import 'categories_page.dart';
@@ -18,11 +19,13 @@ class LedgerPage extends StatefulWidget {
     this.controller, {
     required this.ledgerPath,
     required this.onRecovery,
+    this.documents = const DeviceDocuments(),
     super.key,
   });
   final LedgerController controller;
   final String ledgerPath;
   final VoidCallback onRecovery;
+  final DeviceDocuments documents;
 
   @override
   State<LedgerPage> createState() => _LedgerPageState();
@@ -45,6 +48,7 @@ class _LedgerPageState extends State<LedgerPage> {
           controller,
           saved: saved,
           ledgerPath: widget.ledgerPath,
+          documents: widget.documents,
         ),
       ),
     );
@@ -105,6 +109,7 @@ class _LedgerPageState extends State<LedgerPage> {
         controller,
         widget.ledgerPath,
         manual: manual,
+        documents: widget.documents,
       );
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -112,8 +117,8 @@ class _LedgerPageState extends State<LedgerPage> {
       }
     } on LedgerIssue catch (issue) {
       if (mounted) setState(() => _exportIssue = issue);
-    } on FileSystemException {
-      if (mounted) setState(() => _exportIssue = LedgerIssue.fileUnavailable);
+    } on FileSystemException catch (error) {
+      if (mounted) setState(() => _exportIssue = fileSystemIssue(error));
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
