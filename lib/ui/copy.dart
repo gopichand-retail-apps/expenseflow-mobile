@@ -41,6 +41,7 @@ enum Copy {
   textTooLong,
   invalidAmount,
   invalidDate,
+  invalidMonth,
   noteTooLong,
   bookExists,
   noBook,
@@ -66,6 +67,16 @@ enum Copy {
   restoreConfirm,
   restoreBlocked,
   restoreComplete,
+  preparingBackup,
+  savingBackup,
+  copyingBackup,
+  checkingBackup,
+  restoringBackup,
+  recoveryStorageUnavailable,
+  transferCanceled,
+  transferInterruptedTitle,
+  transferInterrupted,
+  dismissNotice,
   transferring,
   cancel,
   invalidBackup,
@@ -99,10 +110,18 @@ enum Copy {
   archiveCategory,
   reactivateCategory,
   archiveCategoryText,
+  noActiveCategory,
+  recoverCategories,
+  continueRecording,
   monthlyReview,
   month,
   monthFormat,
   viewMonth,
+  merchantFilter,
+  merchantFilterHelp,
+  applyReviewFilters,
+  reviewMerchantFilter,
+  viewCurrencyExpenses,
   noMonthExpenses,
   categoryReviewCount,
   reviewMonthFilter,
@@ -110,8 +129,12 @@ enum Copy {
   filteredEmpty,
   selectExpense,
   exportSelection,
+  exportPeriod,
   csvTitle,
+  periodCsvTitle,
   csvConsent,
+  csvOutsideScope,
+  csvOutsideCurrency,
   csvSaved,
   clearSelection,
 }
@@ -158,15 +181,18 @@ final class LedgerCopy {
   static final _placeholder = RegExp(r'\{([a-z]+)\}');
 
   static Set<String> _fieldsFor(Copy key) => switch (key) {
-    Copy.amount => {'currency'},
+    Copy.amount || Copy.viewCurrencyExpenses => {'currency'},
     Copy.expenseAmount => {'currency', 'amount'},
     Copy.rowMetadata => {'date', 'category'},
     Copy.backupCounts => {'expenses', 'categories', 'receipts'},
     Copy.categoryUsage ||
     Copy.categoryReviewCount ||
     Copy.exportSelection ||
+    Copy.csvOutsideScope ||
     Copy.csvConsent => {'count'},
+    Copy.csvOutsideCurrency => {'currency', 'count'},
     Copy.reviewMonthFilter => {'month'},
+    Copy.reviewMerchantFilter => {'merchant'},
     _ => const {},
   };
 

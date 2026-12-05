@@ -6,12 +6,6 @@ import 'common.dart';
 import 'copy.dart';
 import 'ledger_controller.dart';
 
-typedef MonthFilter = ({
-  LedgerPeriod period,
-  Category? category,
-  Currency? currency,
-});
-
 class MonthlyReviewPage extends StatefulWidget {
   const MonthlyReviewPage(this.controller, {super.key});
   final LedgerController controller;
@@ -22,33 +16,44 @@ class MonthlyReviewPage extends StatefulWidget {
 
 class _MonthlyReviewPageState extends State<MonthlyReviewPage> {
   late var _period =
-      widget.controller.period ??
+      widget.controller.scope.period ??
       LedgerPeriod(
         BusinessDate.fromLocalDate(DateTime.now()).iso.substring(0, 7),
       );
-  late Future<List<CategoryTotal>> _review = widget.controller.review(_period);
+  late var _appliedMerchant = widget.controller.scope.merchant;
+  late Future<List<CategoryTotal>> _review = _loadReview();
   late final _month = TextEditingController(text: _period.month);
+  late final _merchant = TextEditingController(text: _appliedMerchant);
   final _form = GlobalKey<FormState>();
+
+  Future<List<CategoryTotal>> _loadReview() =>
+      widget.controller.review(_period, merchant: _appliedMerchant);
 
   void _load() {
     if (!_form.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
     setState(() {
       _period = LedgerPeriod(_month.text);
-      _review = widget.controller.review(_period);
+      _appliedMerchant = _merchant.text.trim();
+      _review = _loadReview();
     });
   }
 
   void _drillDown([Category? category, Currency? currency]) =>
-      Navigator.pop<MonthFilter>(context, (
-        period: _period,
-        category: category,
-        currency: currency,
-      ));
+      Navigator.pop<LedgerFilter>(
+        context,
+        LedgerFilter(
+          period: _period,
+          category: category,
+          currency: currency,
+          merchant: _appliedMerchant,
+        ),
+      );
 
   @override
   void dispose() {
     _month.dispose();
+    _merchant.dispose();
     super.dispose();
   }
 
@@ -62,26 +67,47 @@ class _MonthlyReviewPageState extends State<MonthlyReviewPage> {
           children: [
             Form(
               key: _form,
-              child: TextFormField(
-                controller: _month,
-                decoration: InputDecoration(
-                  labelText: context.text(Copy.month),
-                  hintText: context.text(Copy.monthFormat),
-                ),
-                onFieldSubmitted: (_) => _load(),
-                validator: (value) =>
-                    validateField(context, () => LedgerPeriod(value ?? '')),
+              child: Column(
+                children: [
+                  TextFormField(
+                    controller: _month,
+                    decoration: InputDecoration(
+                      labelText: context.text(Copy.month),
+                      hintText: context.text(Copy.monthFormat),
+                    ),
+                    textInputAction: TextInputAction.next,
+                    validator: (value) =>
+                        validateField(context, () => LedgerPeriod(value ?? '')),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: _merchant,
+                    maxLength: maxMerchantLength,
+                    decoration: InputDecoration(
+                      labelText: context.text(Copy.merchantFilter),
+                      helperText: context.text(Copy.merchantFilterHelp),
+                      counterText: '',
+                    ),
+                    onFieldSubmitted: (_) => _load(),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 8),
             FilledButton(
               onPressed: _load,
-              child: Text(context.text(Copy.monthlyReview)),
+              child: Text(context.text(Copy.applyReviewFilters)),
             ),
             Text(
               context.text(Copy.reviewMonthFilter, {'month': _period.month}),
               style: Theme.of(context).textTheme.titleLarge,
             ),
+            if (_appliedMerchant.isNotEmpty)
+              Text(
+                context.text(Copy.reviewMerchantFilter, {
+                  'merchant': _appliedMerchant,
+                }),
+              ),
             FutureBuilder<List<CategoryTotal>>(
               future: _review,
               builder: (context, snapshot) {
@@ -93,7 +119,13 @@ class _MonthlyReviewPageState extends State<MonthlyReviewPage> {
                 }
                 final rows = snapshot.data!;
                 if (rows.isEmpty) {
-                  return Text(context.text(Copy.noMonthExpenses));
+                  return Text(
+                    context.text(
+                      _appliedMerchant.isEmpty
+                          ? Copy.noMonthExpenses
+                          : Copy.filteredEmpty,
+                    ),
+                  );
                 }
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -134,6 +166,14 @@ class _MonthlyReviewPageState extends State<MonthlyReviewPage> {
             child: Text(
               '${currency.code} ${decimalMinorUnits(currency, total)}',
               style: Theme.of(context).textTheme.titleLarge,
+            ),
+          ),
+          TextButton(
+            onPressed: () => _drillDown(null, currency),
+            child: Text(
+              context.text(Copy.viewCurrencyExpenses, {
+                'currency': currency.code,
+              }),
             ),
           ),
           for (final row in rows)

@@ -39,7 +39,11 @@ final class ReceiptImage {
     try {
       final descriptor = await ui.ImageDescriptor.encoded(buffer);
       try {
-        if (descriptor.width * descriptor.height > maxReceiptPixels) {
+        if (descriptor.width < 1 ||
+            descriptor.height < 1 ||
+            descriptor.width > maxReceiptPixels ||
+            descriptor.height > maxReceiptPixels ||
+            descriptor.width * descriptor.height > maxReceiptPixels) {
           throw LedgerIssue.invalidReceipt;
         }
         // Decode a reduced frame to reject incomplete payloads without allocating a full image.

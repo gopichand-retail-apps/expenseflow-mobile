@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../domain/ledger_values.dart';
@@ -20,11 +22,26 @@ ThemeData ledgerTheme(Brightness brightness) {
     inputDecorationTheme: const InputDecorationThemeData(
       border: OutlineInputBorder(),
       filled: true,
+      errorMaxLines: 3,
+      helperMaxLines: 3,
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         minimumSize: const Size(48, 52),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(48, 52),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       ),
     ),
   );
@@ -54,6 +71,7 @@ String issueText(BuildContext context, LedgerIssue issue) =>
       LedgerIssue.textRequired => Copy.required,
       LedgerIssue.textTooLong => Copy.textTooLong,
       LedgerIssue.invalidDate => Copy.invalidDate,
+      LedgerIssue.invalidMonth => Copy.invalidMonth,
       LedgerIssue.invalidAmount => Copy.invalidAmount,
       LedgerIssue.noteTooLong => Copy.noteTooLong,
       LedgerIssue.bookExists => Copy.bookExists,
@@ -105,6 +123,11 @@ String? validateField(BuildContext context, void Function() check) {
     return issueText(context, issue);
   }
 }
+
+LedgerIssue fileSystemIssue(FileSystemException error) =>
+    error.osError?.errorCode == 28
+        ? LedgerIssue.storageUnavailable
+        : LedgerIssue.fileUnavailable;
 
 class IssueNotice extends StatelessWidget {
   const IssueNotice(this.message, {super.key});

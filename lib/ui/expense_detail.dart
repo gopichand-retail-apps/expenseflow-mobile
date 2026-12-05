@@ -18,6 +18,7 @@ class ExpenseDetail extends StatefulWidget {
     this.controller, {
     required this.saved,
     required this.ledgerPath,
+    this.documents = const DeviceDocuments(),
     super.key,
   });
 
@@ -25,6 +26,7 @@ class ExpenseDetail extends StatefulWidget {
   final LedgerController controller;
   final String ledgerPath;
   final bool saved;
+  final DeviceDocuments documents;
 
   @override
   State<ExpenseDetail> createState() => _ExpenseDetailState();
@@ -74,8 +76,8 @@ class _ExpenseDetailState extends State<ExpenseDetail> {
       await action();
     } on LedgerIssue catch (issue) {
       if (mounted) setState(() => _issue = issue);
-    } on FileSystemException {
-      if (mounted) setState(() => _issue = LedgerIssue.fileUnavailable);
+    } on FileSystemException catch (error) {
+      if (mounted) setState(() => _issue = fileSystemIssue(error));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -98,7 +100,7 @@ class _ExpenseDetailState extends State<ExpenseDetail> {
     final directory = await privateTransferDirectory(widget.ledgerPath);
     try {
       final file = File('${directory.path}/receipt');
-      if (!await const DeviceDocuments().pickInto(
+      if (!await widget.documents.pickInto(
         file,
         maxBytes: maxReceiptBytes,
         image: true,

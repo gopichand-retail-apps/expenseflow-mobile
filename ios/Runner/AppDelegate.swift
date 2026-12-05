@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
   private struct Transfer {
     let result: FlutterResult
     let staged: URL
+    let read: Bool
     let byteLimit: Int?
   }
 
@@ -82,18 +83,18 @@ import UniformTypeIdentifiers
     let picker: UIDocumentPickerViewController
     let limit: Int?
     if read {
-      guard let maximum = arguments["maxBytes"] as? Int, (1...(32 * 1024 * 1024)).contains(maximum) else {
+      let image = arguments["image"] as? Bool == true
+      limit = arguments["maxBytes"] as? Int
+      guard image ? limit.map({ (1...(8 * 1024 * 1024)).contains($0) }) == true : limit == nil else {
         result(Self.documentError())
         return
       }
-      limit = maximum
-      let image = arguments["image"] as? Bool == true
       picker = UIDocumentPickerViewController(forOpeningContentTypes: [image ? .image : .data], asCopy: false)
     } else {
       limit = nil
       picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
     }
-    pendingTransfer = Transfer(result: result, staged: file, byteLimit: limit)
+    pendingTransfer = Transfer(result: result, staged: file, read: read, byteLimit: limit)
     picker.delegate = self
     while let presented = presenter.presentedViewController { presenter = presented }
     presenter.present(picker, animated: true)
@@ -111,7 +112,7 @@ import UniformTypeIdentifiers
       documentPickerWasCancelled(controller)
       return
     }
-    guard let limit = transfer.byteLimit else {
+    guard transfer.read else {
       pendingTransfer = nil
       transfer.result(true)
       return
@@ -134,7 +135,7 @@ import UniformTypeIdentifiers
           var count = 0
           while let bytes = try input.read(upToCount: 64 * 1024), !bytes.isEmpty {
             count += bytes.count
-            guard count <= limit else {
+            if let limit = transfer.byteLimit, count > limit {
               outcome = Self.documentError("FILE_TOO_LARGE")
               return
             }

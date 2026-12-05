@@ -3,8 +3,6 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/device_documents.dart';
-import '../data/ledger_csv.dart';
-import '../data/private_path.dart';
 import '../domain/ledger.dart';
 import '../domain/ledger_values.dart';
 import 'categories_page.dart';
@@ -13,6 +11,7 @@ import 'copy.dart';
 import 'expense_detail.dart';
 import 'expense_form.dart';
 import 'ledger_controller.dart';
+import 'ledger_export.dart';
 import 'monthly_review.dart';
 
 class LedgerPage extends StatefulWidget {
@@ -20,11 +19,13 @@ class LedgerPage extends StatefulWidget {
     this.controller, {
     required this.ledgerPath,
     required this.onRecovery,
+    this.documents = const DeviceDocuments(),
     super.key,
   });
   final LedgerController controller;
   final String ledgerPath;
   final VoidCallback onRecovery;
+  final DeviceDocuments documents;
 
   @override
   State<LedgerPage> createState() => _LedgerPageState();
@@ -47,6 +48,7 @@ class _LedgerPageState extends State<LedgerPage> {
           controller,
           saved: saved,
           ledgerPath: widget.ledgerPath,
+          documents: widget.documents,
         ),
       ),
     );
@@ -70,80 +72,57 @@ class _LedgerPageState extends State<LedgerPage> {
   }
 
   Future<void> _review() async {
-    final filter = await Navigator.push<MonthFilter>(
+    final filter = await Navigator.push<LedgerFilter>(
       context,
       MaterialPageRoute(builder: (_) => MonthlyReviewPage(controller)),
     );
     if (filter == null || !mounted) return;
-    await controller.filter(filter.period, filter.category, filter.currency);
+    await controller.filter(filter);
   }
 
-  Future<void> _export() async {
-    if (_exporting || controller.selectedCount == 0) return;
+  Future<void> _manageCategories({bool resumeRecording = false}) async {
+    final ready = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            CategoriesPage(controller, resumeRecording: resumeRecording),
+      ),
+    );
+    final setup = controller.setup;
+    if (ready == true &&
+        mounted &&
+        setup != null &&
+        setup.categories.isNotEmpty) {
+      await _record(context, setup);
+    }
+  }
+
+  Future<void> _export({required bool manual}) async {
+    if (_exporting) return;
     setState(() {
       _exporting = true;
       _exportIssue = null;
     });
     try {
-      final selected = await controller.readSelection();
-      if (!mounted || !await _confirmExport(selected) || !mounted) return;
-      final directory = await privateTransferDirectory(widget.ledgerPath);
-      try {
-        final file = File('${directory.path}/expenseflow-selection.csv');
-        await file.writeAsString(selectedExpensesCsv(selected), flush: true);
-        if (await const DeviceDocuments().save(file, mime: 'text/csv') &&
-            mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text(context.text(Copy.csvSaved))));
-        }
-      } finally {
-        await directory.delete(recursive: true);
+      final outcome = await exportLedgerCsv(
+        context,
+        controller,
+        widget.ledgerPath,
+        manual: manual,
+        documents: widget.documents,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(context.text(outcome))));
       }
     } on LedgerIssue catch (issue) {
       if (mounted) setState(() => _exportIssue = issue);
-    } on FileSystemException {
-      if (mounted) setState(() => _exportIssue = LedgerIssue.fileUnavailable);
+    } on FileSystemException catch (error) {
+      if (mounted) setState(() => _exportIssue = fileSystemIssue(error));
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
   }
-
-  Future<bool> _confirmExport(List<Expense> selected) async =>
-      await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(context.text(Copy.csvTitle)),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  context.text(Copy.csvConsent, {
-                    'count': '${selected.length}',
-                  }),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '${selected.last.draft.date.iso} – ${selected.first.draft.date.iso}',
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(context.text(Copy.cancel)),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(context.text(Copy.chooseDestination)),
-            ),
-          ],
-        ),
-      ) ==
-      true;
 
   @override
   Widget build(BuildContext context) {
@@ -161,14 +140,7 @@ class _LedgerPageState extends State<LedgerPage> {
               icon: const Icon(Icons.calendar_month_outlined),
             ),
             IconButton(
-              onPressed: _exporting
-                  ? null
-                  : () => Navigator.push<void>(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => CategoriesPage(controller),
-                      ),
-                    ),
+              onPressed: _exporting ? null : _manageCategories,
               tooltip: context.text(Copy.categories),
               icon: const Icon(Icons.category_outlined),
             ),
@@ -260,7 +232,9 @@ class _LedgerPageState extends State<LedgerPage> {
                       children: [
                         Expanded(
                           child: OutlinedButton(
-                            onPressed: _exporting ? null : _export,
+                            onPressed: _exporting
+                                ? null
+                                : () => _export(manual: true),
                             child: Text(
                               context.text(Copy.exportSelection, {
                                 'count': '${controller.selectedCount}',
@@ -278,19 +252,41 @@ class _LedgerPageState extends State<LedgerPage> {
                       ],
                     ),
                   ),
+                if (controller.scope.period != null &&
+                    controller.scope.currency != null)
+                  OutlinedButton(
+                    onPressed: _exporting || controller.loading
+                        ? null
+                        : () => _export(manual: false),
+                    child: Text(context.text(Copy.exportPeriod)),
+                  ),
+                if (setup.categories.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    child: Text(context.text(Copy.noActiveCategory)),
+                  ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                   child: SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(
-                      onPressed:
-                          controller.loading ||
-                              _exporting ||
-                              setup.categories.isEmpty
+                      onPressed: controller.loading || _exporting
                           ? null
-                          : () => _record(context, setup),
-                      icon: const Icon(Icons.add),
-                      label: Text(context.text(Copy.addExpense)),
+                          : () => setup.categories.isEmpty
+                                ? _manageCategories(resumeRecording: true)
+                                : _record(context, setup),
+                      icon: Icon(
+                        setup.categories.isEmpty
+                            ? Icons.category_outlined
+                            : Icons.add,
+                      ),
+                      label: Text(
+                        context.text(
+                          setup.categories.isEmpty
+                              ? Copy.recoverCategories
+                              : Copy.addExpense,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -335,18 +331,12 @@ class _LedgerPageState extends State<LedgerPage> {
             context.text(Copy.ledgerTitle),
             style: theme.textTheme.titleLarge,
           ),
-          if (controller.period case final period?) ...[
-            Text(
-              [
-                context.text(Copy.reviewMonthFilter, {'month': period.month}),
-                if (controller.category case final category?) category.name,
-                if (controller.currency case final currency?) currency.code,
-              ].join(' · '),
-            ),
+          if (controller.scope.period != null) ...[
+            Text(ledgerScopeLabel(context, controller.scope)),
             TextButton(
               onPressed: controller.loading || _exporting
                   ? null
-                  : () => controller.filter(null, null, null),
+                  : () => controller.filter(const LedgerFilter()),
               child: Text(context.text(Copy.clearFilter)),
             ),
           ],
@@ -376,7 +366,7 @@ class _LedgerPageState extends State<LedgerPage> {
       );
     }
     if (controller.rows.isEmpty) {
-      if (controller.period != null) {
+      if (controller.scope.period != null) {
         return Text(context.text(Copy.filteredEmpty));
       }
       return Padding(

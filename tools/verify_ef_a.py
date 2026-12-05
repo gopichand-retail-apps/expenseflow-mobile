@@ -15,25 +15,27 @@ BOOK_NAME = "Synthetic Corner Shop"
 CATEGORY = "Supplies"
 MERCHANT = "Synthetic Paper Co"
 DATE = "2026-11-27"
+APP_PACKAGE = object()
 
 
 class Device:
-    def __init__(self, serial):
+    def __init__(self, serial, *, package=PACKAGE, avd=AVD):
         root = Path(os.environ.get("ANDROID_HOME") or os.environ["ANDROID_SDK_ROOT"])
         adb = [str(root / "platform-tools" / "adb.exe")]
         if server_port := os.environ.get("ANDROID_ADB_SERVER_PORT"):
             adb.extend(["-P", server_port])
         self.command = [*adb, "-s", serial]
+        self.package = package
         console = (f"emulator-{int(serial.split(':')[1]) - 1}"
                    if serial.startswith("127.0.0.1:") else serial)
         avd_name = subprocess.check_output([*adb, "-s", console, "emu", "avd", "name"],
                                            text=True, timeout=10)
-        if avd_name.splitlines()[0].strip() != AVD:
+        if avd_name.splitlines()[0].strip() != avd:
             raise RuntimeError("Selected emulator is not the ExpenseFlow test AVD")
 
-    def adb(self, *args, binary=False):
+    def adb(self, *args, binary=False, timeout=45):
         result = subprocess.run(
-            [*self.command, *args], capture_output=True, check=True, timeout=45,
+            [*self.command, *args], capture_output=True, check=True, timeout=timeout,
         )
         return result.stdout if binary else result.stdout.decode("utf-8", errors="replace")
 
@@ -46,10 +48,12 @@ class Device:
 
     def start(self):
         result = self.shell("am", "start", "-W", "-n",
-                            f"{PACKAGE}/com.gopichandretailapps.expenseflow.MainActivity")
+                            f"{self.package}/com.gopichandretailapps.expenseflow.MainActivity")
         assert "Status: ok" in result or "Status: timeout" in result, result
 
-    def ui(self, package=PACKAGE):
+    def ui(self, package=APP_PACKAGE):
+        if package is APP_PACKAGE:
+            package = self.package
         path = "/data/local/tmp/expenseflow-qa-ui.xml"
         try:
             if "dumped to:" not in self.shell("uiautomator", "dump", path):
@@ -98,7 +102,7 @@ class Device:
                 return fields[index]
         raise AssertionError(f"No ExpenseFlow edit field at index {index}")
 
-    def type(self, label, value, *, replace=False):
+    def type(self, label, value, *, replace=False, paced=False):
         # UIAutomator omits Android's hint-text attribute from EditText XML.
         if isinstance(label, int):
             self.shell("input", "tap", *self.center(self.field(label)))
@@ -107,13 +111,31 @@ class Device:
         time.sleep(0.65)
         if replace:
             self.shell("input", "keyevent", "KEYCODE_MOVE_END")
-            self.shell("input", "keyevent", *(["KEYCODE_DEL"] * 10))
-        self.shell("input", "text", value.replace(" ", "%s"))
-        time.sleep(0.5)
-        if isinstance(label, int):
-            field = self.field(label)
-            assert field.get("text") == value, (label, value, field)
+            current_length = len(self.field(label).get("text", "")) if isinstance(label, int) else 10
+            self.shell("input", "keyevent", *(["KEYCODE_DEL"] * max(10, current_length)))
+        if paced and isinstance(label, int):
+            self._type_paced(label, value)
+        else:
+            self.shell("input", "text", value.replace(" ", "%s"))
+            time.sleep(0.5)
+            if isinstance(label, int):
+                field = self.field(label)
+                assert field.get("text") == value, (label, value, field)
         self.shell("input", "keyevent", "KEYCODE_BACK")
+
+    def _type_paced(self, index, value):
+        entered = ""
+        for start in range(0, len(value), 4):
+            expected = value[:start + 4]
+            deadline = time.monotonic() + 35
+            while True:
+                remaining = expected[len(entered):]
+                self.shell("input", "text", remaining.replace(" ", "%s"))
+                time.sleep(0.8)
+                entered = self.field(index).get("text", "")
+                if entered == expected:
+                    break
+                assert expected.startswith(entered) and time.monotonic() < deadline, (index, expected, entered)
 
     def screen(self, path):
         path.write_bytes(self.adb("exec-out", "screencap", "-p", binary=True))

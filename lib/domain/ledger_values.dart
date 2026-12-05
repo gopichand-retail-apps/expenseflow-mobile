@@ -4,6 +4,7 @@ enum LedgerIssue implements Exception {
   textRequired,
   textTooLong,
   invalidDate,
+  invalidMonth,
   invalidAmount,
   noteTooLong,
   bookExists,

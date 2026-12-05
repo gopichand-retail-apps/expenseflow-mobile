@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 
 import '../domain/ledger.dart';
-import '../domain/ledger_values.dart';
 import '../domain/receipt.dart';
 
 final class LedgerController extends ChangeNotifier {
@@ -15,9 +14,7 @@ final class LedgerController extends ChangeNotifier {
   bool listFailed = false;
   bool _disposed = false;
   Future<void> Function()? _retry;
-  LedgerPeriod? period;
-  Category? category;
-  Currency? currency;
+  LedgerFilter scope = const LedgerFilter();
   final _selected = <String, int>{};
   int get selectedCount => _selected.length;
   bool isSelected(Expense expense) => _selected.containsKey(expense.id);
@@ -76,18 +73,14 @@ final class LedgerController extends ChangeNotifier {
     await _reloadLoaded();
   }
 
-  Future<List<CategoryTotal>> review(LedgerPeriod month) =>
-      _repository.review(month);
+  Future<List<CategoryTotal>> review(
+    LedgerPeriod month, {
+    String merchant = '',
+  }) => _repository.review(month, merchant: merchant);
 
-  Future<void> filter(
-    LedgerPeriod? month,
-    Category? selectedCategory,
-    Currency? selectedCurrency,
-  ) async {
+  Future<void> filter(LedgerFilter filter) async {
     if (loading) return;
-    period = month;
-    category = selectedCategory;
-    currency = selectedCurrency;
+    scope = filter;
     rows = const [];
     await refresh();
   }
@@ -108,6 +101,11 @@ final class LedgerController extends ChangeNotifier {
 
   Future<List<Expense>> readSelection() =>
       _repository.readSelection(Map.of(_selected));
+
+  Future<void> visitPeriod(
+    LedgerFilter filter,
+    Future<void> Function(List<Expense>) visit,
+  ) => _repository.visitPeriod(filter, visit);
 
   Future<void> refresh() => _load(null, replace: true);
 
@@ -154,9 +152,7 @@ final class LedgerController extends ChangeNotifier {
       do {
         final result = await _repository.readLedger(
           after: cursor,
-          period: period,
-          categoryId: category?.id,
-          currency: currency,
+          filter: scope,
         );
         loaded.addAll(result);
         hasMore = result.length == ledgerPageSize;
