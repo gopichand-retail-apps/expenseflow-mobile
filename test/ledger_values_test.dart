@@ -1,7 +1,13 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:expenseflow/domain/ledger.dart';
 import 'package:expenseflow/domain/ledger_values.dart';
+import 'package:expenseflow/domain/receipt.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('parses dollars and euros as exact integer minor units', () {
     expect(Money.parse(Currency.usd, '12.34').minorUnits, 1234);
     expect(Money.parse(Currency.usd, ' 12.3 ').decimal, '12.30');
@@ -75,5 +81,96 @@ void main() {
     );
     expect(ids.toSet(), hasLength(ids.length));
     expect(ids.every(version4.hasMatch), isTrue);
+  });
+
+  test('validates calendar months and literal merchant filtering', () {
+    expect(LedgerPeriod('2026-11').first, '2026-11-01');
+    expect(LedgerPeriod('2026-11').last, '2026-11-31');
+    for (final invalid in [
+      '',
+      '2026',
+      '2026-00',
+      '2026-13',
+      '0000-11',
+      '2026-2',
+      '2026-11-01',
+    ]) {
+      expect(
+        () => LedgerPeriod(invalid),
+        throwsA(LedgerIssue.invalidMonth),
+        reason: invalid,
+      );
+    }
+
+    final expense = Expense(
+      id: 'exp-1',
+      draft: ExpenseDraft(
+        date: BusinessDate.parse('2026-11-15'),
+        amount: Money.parse(Currency.jpy, '900'),
+        categoryId: 'cat-1',
+        merchant: '100% Paper Supply',
+      ),
+      categoryName: 'Supplies',
+      revision: 1,
+      createdAt: DateTime.utc(2026, 11, 15),
+    );
+    expect(
+      LedgerFilter(
+        period: LedgerPeriod('2026-11'),
+        currency: Currency.jpy,
+        merchant: '% paper',
+      ).includes(expense),
+      isTrue,
+    );
+    expect(
+      LedgerFilter(
+        period: LedgerPeriod('2026-10'),
+        currency: Currency.jpy,
+      ).includes(expense),
+      isFalse,
+    );
+  });
+
+  test('validates receipt signatures, bounds and malformed headers', () async {
+    final validPng = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+    );
+    final validated = await ReceiptImage.validate(validPng);
+    expect(validated.mime, 'image/png');
+    expect(validated.sha256Hex, hasLength(64));
+
+    await expectLater(
+      ReceiptImage.validate(Uint8List(maxReceiptBytes + 1)),
+      throwsA(LedgerIssue.fileTooLarge),
+    );
+    await expectLater(
+      ReceiptImage.validate(Uint8List.fromList([1, 2, 3, 4])),
+      throwsA(LedgerIssue.invalidReceipt),
+    );
+    // 0-width PNG header (IHDR with width=0, height=1)
+    final zeroWidthPng = Uint8List.fromList(validPng);
+    zeroWidthPng[19] = 0;
+    await expectLater(
+      ReceiptImage.validate(zeroWidthPng),
+      throwsA(LedgerIssue.invalidReceipt),
+    );
+    // Oversized 5000x5000 PNG header (> 16 megapixels)
+    final hugeHeaderPng = Uint8List.fromList(validPng);
+    ByteData.sublistView(hugeHeaderPng, 16, 24)
+      ..setUint32(0, 5000)
+      ..setUint32(4, 5000);
+    await expectLater(
+      ReceiptImage.validate(hugeHeaderPng),
+      throwsA(LedgerIssue.invalidReceipt),
+    );
+    // Extreme 65536x65536 dimensions guard
+    final extremeHeaderPng = Uint8List.fromList(validPng);
+    ByteData.sublistView(extremeHeaderPng, 16, 24)
+      ..setUint32(0, 0x10000000)
+      ..setUint32(4, 0x10000000);
+    await expectLater(
+      ReceiptImage.validate(extremeHeaderPng),
+      throwsA(LedgerIssue.invalidReceipt),
+    );
   });
 }

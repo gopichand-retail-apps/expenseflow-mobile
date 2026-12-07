@@ -9,12 +9,45 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import struct
 import time
 
 from verify_ef_a import BOOK_NAME, Device, MERCHANT, PACKAGE
 
 DOWNLOAD = '/sdcard/Download'
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==')
+
+
+def backup_tables(raw):
+    version, _, body = raw.partition(b'\n')
+    if version == b'ExpenseFlow Backup 1':
+        digest, _, payload = body.partition(b'\n')
+        assert digest.decode() == hashlib.sha256(payload).hexdigest()
+        data = json.loads(payload)
+        for receipt in data['tables'].get('receipt', []):
+            receipt['data'] = base64.b64decode(receipt['data'])
+        return data['schema'], data['tables']
+
+    assert version == b'ExpenseFlow Backup 2'
+    assert hashlib.sha256(raw[:-32]).digest() == raw[-32:]
+    stream = io.BytesIO(body[:-32])
+
+    def frame():
+        size, = struct.unpack('>I', stream.read(4))
+        return json.loads(stream.read(size))
+
+    manifest = frame()
+    tables = {}
+    for table in ('book', 'category', 'expense', 'receipt'):
+        rows = tables[table] = []
+        for _ in range(manifest['counts'][table]):
+            row = frame()
+            if table == 'receipt':
+                row['data'] = stream.read(row['data'])
+                assert hashlib.sha256(row['data']).hexdigest() == row['sha256']
+            rows.append(row)
+    assert not stream.read(1)
+    return manifest['schema'], tables
 
 
 def tap_node(device, node):
@@ -53,7 +86,7 @@ def picker_tap(device, label, *, downloads=False):
 
 
 def stop(device):
-    device.shell('am', 'force-stop', PACKAGE)
+    device.shell('am', 'force-stop', device.package)
 
 
 def back(device):
@@ -70,9 +103,14 @@ def cancel_picker(device):
     raise AssertionError('Android picker did not open')
 
 
-def snapshot(device):
+def snapshot(device, *, rooted_emulator=False):
     stop(device)
-    raw = device.adb('exec-out', 'run-as', PACKAGE, 'cat', 'databases/expenseflow.sqlite', binary=True)
+    database = 'databases/expenseflow.sqlite'
+    if rooted_emulator:
+        assert device.shell('id', '-u').strip() == '0'
+        raw = device.adb('exec-out', 'cat', f'/data/user/0/{device.package}/{database}', binary=True)
+    else:
+        raw = device.adb('exec-out', 'run-as', device.package, 'cat', database, binary=True)
     with sqlite3.connect(':memory:') as db:
         db.deserialize(raw)
         assert db.execute('pragma integrity_check').fetchone() == ('ok',)
@@ -146,13 +184,12 @@ def main():
     if arguments.resume_at_fresh_install:
         backup, = [path.name for path in evidence.glob('expenseflow-*.efbackup')]
         raw_backup = (evidence / backup).read_bytes()
-        _, _, body = raw_backup.split(b'\n', 2)
-        tables = json.loads(body)['tables']
+        _, tables = backup_tables(raw_backup)
         before = {
             'book': [tuple(row.values()) for row in tables['book']],
             'category': [tuple(row.values()) for row in tables['category']],
             'expense': [tuple(row.values()) for row in tables['expense']],
-            'receipt': [(row['id'], row['expense_id'], row['sha256'], base64.b64decode(row['data']))
+            'receipt': [(row['id'], row['expense_id'], row['sha256'], row['data'])
                         for row in tables['receipt']],
             'totals': [('USD', 1725)],
         }
@@ -209,9 +246,8 @@ def main():
         backup, = [name for name in filenames if name.startswith('expenseflow-') and '.efbackup' in name]
         raw_backup = device.adb('exec-out', 'cat', f'{DOWNLOAD}/{backup}', binary=True)
         (evidence / backup).write_bytes(raw_backup)
-        version, digest, body = raw_backup.split(b'\n', 2)
-        assert version == b'ExpenseFlow Backup 1' and digest.decode() == hashlib.sha256(body).hexdigest()
-        assert json.loads(body)['schema'] == 2
+        schema, _ = backup_tables(raw_backup)
+        assert schema == 2
         print('Private backup saved through Android DocumentsUI.')
         choose_backup(device, backup)
         device.find('This device already has a book')

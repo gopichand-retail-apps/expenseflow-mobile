@@ -1,9 +1,29 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../domain/ledger_values.dart';
+
 const _privateStorage = MethodChannel('expenseflow/private-storage');
+
+Future<void> checkRestoreSpace(int payloadBytes) async {
+  if (!Platform.isAndroid) return;
+  // The existing archive/staged DB already occupies space. Allow for the next
+  // SQLite copy, page/index overhead and a rollback journal on the same volume.
+  final bytes = payloadBytes + math.max(8 * 1024 * 1024, payloadBytes ~/ 4);
+  try {
+    if (await _privateStorage.invokeMethod<bool>('hasRestoreSpace', {
+          'bytes': bytes,
+        }) !=
+        true) {
+      throw LedgerIssue.storageUnavailable;
+    }
+  } on PlatformException {
+    throw LedgerIssue.storageUnavailable;
+  }
+}
 
 Future<String> privateLedgerPath() async {
   final directory = Platform.isIOS

@@ -76,9 +76,7 @@ final class _Ledger implements LedgerRepository {
   @override
   Future<List<Expense>> readLedger({
     ExpenseCursor? after,
-    LedgerPeriod? period,
-    String? categoryId,
-    Currency? currency,
+    LedgerFilter filter = const LedgerFilter(),
   }) async {
     cursors.add(after?.id);
     if (cursors.length == 3) throw LedgerIssue.storageUnavailable;

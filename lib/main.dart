@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'data/device_documents.dart';
 import 'data/private_path.dart';
 import 'data/ledger_backup.dart';
 import 'data/sqlite_ledger.dart';
+import 'domain/ledger.dart';
 import 'ui/common.dart';
 import 'ui/copy.dart';
 import 'ui/ledger_controller.dart';
@@ -21,8 +23,21 @@ Future<void> main() async {
   );
 }
 
+typedef LedgerAppStore = ({
+  LedgerRepository repository,
+  BackupGateway backup,
+  Future<void> Function() close,
+});
+
 class ExpenseFlow extends StatefulWidget {
-  const ExpenseFlow({super.key});
+  const ExpenseFlow({
+    this.openStore,
+    this.documents = const DeviceDocuments(),
+    super.key,
+  });
+
+  final Future<LedgerAppStore> Function()? openStore;
+  final DeviceDocuments documents;
 
   @override
   State<ExpenseFlow> createState() => _ExpenseFlowState();
@@ -31,10 +46,11 @@ class ExpenseFlow extends StatefulWidget {
 class _ExpenseFlowState extends State<ExpenseFlow> {
   late final AppLifecycleListener _lifecycle;
   late Future<void> _opening;
-  SqliteLedger? _ledger;
+  Future<void> Function()? _closeStore;
   LedgerController? _controller;
-  LedgerBackup? _backup;
+  BackupGateway? _backup;
   bool _hidden = false;
+  bool _interruptedTransfer = false;
 
   @override
   void initState() {
@@ -49,29 +65,64 @@ class _ExpenseFlowState extends State<ExpenseFlow> {
   }
 
   Future<void> _open() async {
-    final path = await privateLedgerPath();
-    await clearAbandonedTransfers(path);
-    final ledger = await SqliteLedger.open(path);
+    final store = widget.openStore != null
+        ? await widget.openStore!()
+        : await _openDefaultStore();
     if (!mounted) {
-      await ledger.close();
+      await store.close();
       return;
     }
-    final controller = LedgerController(ledger);
+    final controller = LedgerController(store.repository);
     try {
       await controller.start();
+      _interruptedTransfer = await widget.documents.consumeInterruption();
     } catch (_) {
       controller.dispose();
-      await ledger.close();
+      await store.close();
       rethrow;
     }
     if (!mounted) {
       controller.dispose();
-      await ledger.close();
+      await store.close();
       return;
     }
-    _ledger = ledger;
+    _closeStore = store.close;
     _controller = controller;
-    _backup = LedgerBackup(ledger, path);
+    _backup = store.backup;
+  }
+
+  Future<LedgerAppStore> _openDefaultStore() async {
+    final path = await privateLedgerPath();
+    await clearAbandonedTransfers(path);
+    final ledger = await SqliteLedger.open(path);
+    return (
+      repository: ledger,
+      backup: LedgerBackup(ledger, path),
+      close: ledger.close,
+    );
+  }
+
+  void _announceInterruption(BuildContext context) {
+    if (!_interruptedTransfer || _hidden) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!context.mounted || !_interruptedTransfer || _hidden) return;
+      _interruptedTransfer = false;
+      unawaited(
+        showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(context.text(Copy.transferInterruptedTitle)),
+            content: Text(context.text(Copy.transferInterrupted)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(context.text(Copy.dismissNotice)),
+              ),
+            ],
+          ),
+        ),
+      );
+    });
   }
 
   Future<void> _recovery(
@@ -80,8 +131,11 @@ class _ExpenseFlowState extends State<ExpenseFlow> {
   ) async {
     final restored = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) =>
-            RecoveryPage(backup: _backup!, hasBook: controller.setup != null),
+        builder: (_) => RecoveryPage(
+          backup: _backup!,
+          hasBook: controller.setup != null,
+          documents: widget.documents,
+        ),
       ),
     );
     if (restored != true || !context.mounted) return;
@@ -97,7 +151,7 @@ class _ExpenseFlowState extends State<ExpenseFlow> {
   void dispose() {
     _lifecycle.dispose();
     _controller?.dispose();
-    if (_ledger case final ledger?) unawaited(ledger.close());
+    if (_closeStore case final close?) unawaited(close());
     super.dispose();
   }
 
@@ -134,7 +188,9 @@ class _ExpenseFlowState extends State<ExpenseFlow> {
                       IssueNotice(context.text(Copy.startupError)),
                       const SizedBox(height: 16),
                       FilledButton(
-                        onPressed: () => setState(() => _opening = _open()),
+                        onPressed: () => setState(() {
+                          _opening = _open();
+                        }),
                         child: Text(context.text(Copy.retry)),
                       ),
                     ],
@@ -154,6 +210,7 @@ class _ExpenseFlowState extends State<ExpenseFlow> {
             ),
           );
         }
+        _announceInterruption(context);
         return ListenableBuilder(
           listenable: controller,
           builder: (context, _) => controller.setup == null
@@ -165,6 +222,7 @@ class _ExpenseFlowState extends State<ExpenseFlow> {
                   controller,
                   ledgerPath: _backup!.ledgerPath,
                   onRecovery: () => _recovery(context, controller),
+                  documents: widget.documents,
                 ),
         );
       },

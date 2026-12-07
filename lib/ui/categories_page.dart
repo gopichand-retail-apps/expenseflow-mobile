@@ -7,8 +7,13 @@ import 'copy.dart';
 import 'ledger_controller.dart';
 
 class CategoriesPage extends StatefulWidget {
-  const CategoriesPage(this.controller, {super.key});
+  const CategoriesPage(
+    this.controller, {
+    this.resumeRecording = false,
+    super.key,
+  });
   final LedgerController controller;
+  final bool resumeRecording;
 
   @override
   State<CategoriesPage> createState() => _CategoriesPageState();
@@ -19,8 +24,12 @@ class _CategoriesPageState extends State<CategoriesPage> {
   bool _changing = false;
   LedgerIssue? _issue;
 
-  void _refresh() =>
-      setState(() => _categories = widget.controller.readCategories());
+  void _refresh() {
+    final categories = widget.controller.readCategories();
+    setState(() {
+      _categories = categories;
+    });
+  }
 
   Future<void> _name([Category? category]) async {
     final saved = await showDialog<bool>(
@@ -75,6 +84,14 @@ class _CategoriesPageState extends State<CategoriesPage> {
                   onPressed: _changing ? null : _name,
                   child: Text(context.text(Copy.addCategory)),
                 ),
+                if (widget.resumeRecording &&
+                    (widget.controller.setup?.categories.isNotEmpty ?? false))
+                  OutlinedButton(
+                    onPressed: _changing
+                        ? null
+                        : () => Navigator.pop(context, true),
+                    child: Text(context.text(Copy.continueRecording)),
+                  ),
                 if (_issue case final issue?)
                   IssueNotice(issueText(context, issue)),
                 if (snapshot.connectionState != ConnectionState.done)
