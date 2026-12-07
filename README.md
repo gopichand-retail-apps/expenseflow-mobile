@@ -1,8 +1,8 @@
 # ExpenseFlow
 
-ExpenseFlow is a private, offline Flutter expense book for a single shop owner or assigned device operator. It keeps every purchase in exact integer minor units alongside its business date, category, revision, and optional receipt image so month-end totals are defensible and backed by proof.
+ExpenseFlow is a private, offline Flutter expense book for a single shop owner or assigned device operator. It keeps one private SQLite ledger per device (`book.singleton = 1`), storing every purchase in exact integer minor units alongside its business date, category, revision, and optional JPEG or PNG receipt image so month-end totals are defensible and backed by proof.
 
-The app runs completely offline from first launch with no server, account, sign-in, or network permission.
+The app runs completely offline from first launch with no server, account, sign-in, or network permission. All data stays on the device unless the operator explicitly exports a CSV report or recovery backup through the host OS document chooser.
 
 ## Screens from the running app
 
@@ -18,23 +18,27 @@ The app runs completely offline from first launch with no server, account, sign-
 
 </details>
 
-## Who it is for and what decision it improves
+## Core bookkeeping guarantees
 
-A retail owner buying supplies or transit passes during a shift needs two things at month end:
+A retail owner or operator recording store purchases during a day's work needs two guarantees at month end:
 
-1. **Exact currency-separated totals** that do not drift from floating-point rounding or silent currency mixing (`USD`, `EUR`, and `JPY` stay separate).
-2. **Traceable receipts and corrections** so changing a purchase keeps its stable ID, increments its revision, preserves archived historical category names, and keeps the supporting JPEG or PNG receipt image inside the book.
+1. **Exact currency-separated totals** stored as integer minor units in local SQLite so floating-point rounding and cross-currency mixing (`USD`, `EUR`, and `JPY`) never happen.
+2. **Traceable receipts and corrections** so editing an expense or changing its receipt keeps the stable expense UUID, increments its monotonic `revision`, preserves archived historical category names, and stores the supporting JPEG or PNG image inside the book.
 
-## First task walkthrough on shift
+## Workflow: from purchase to month-end export
 
-1. **Create or restore a book (airplane mode works).** Launch ExpenseFlow on a screen-locked, private device profile. Enter a book name (for example `Main Street Shop`), choose a default book currency (`USD`, `EUR`, or `JPY`), and enter a first category (`Supplies`), then tap **Create book**. The app opens an empty ledger (`Your book is empty`) with **Record expense**.
-2. **Record a purchase and attach its receipt.** Tap **Record expense**, enter the amount using a decimal point for `USD`/`EUR` (`12.34`) or whole units for `JPY` (`900`), verify the `YYYY-MM-DD` business date, choose category and merchant, and tap **Save on this device**. The app navigates to **Expense** showing **Saved on this device**, the committed amount, date, and category. Tap **Attach receipt image** to pick a JPEG or PNG (up to 8 MiB and 16 megapixels) through the system document picker.
-3. **Correct an entry or manage categories.** From **Expense**, tap **Edit expense**, adjust the amount (for example `12.34` to `10.34`), tap **Save on this device**, and confirm **Save correction**. To retire a category without breaking old purchases, open **Categories** from the top bar and archive it; historical rows keep the archived label while new entries only offer active categories.
-4. **Review month-end totals and export.** Tap **Monthly review** in the top bar, enter `YYYY-MM` (and an optional merchant substring), and tap **Apply filters**. Open a currency card (`View all USD expenses`) or category row to inspect matching rows in the ledger, then tap **Export filtered month and currency** (or check individual rows and tap **Export selected (N)**).
-5. **Confirm whether a file saved or was canceled.** Every CSV export or recovery backup opens an explicit consent preview before launching the system file chooser.
-   - **Saved:** CSV displays a **`CSV saved`** snackbar; recovery backup displays **`Backup saved`** on the **Backup and restore** screen.
-   - **Canceled:** Canceling the confirmation dialog or backing out of the system file chooser reports **`Transfer canceled.`** and writes nothing.
-   - **Interrupted:** If Android destroys the activity while the picker is open, relaunching shows **`File transfer interrupted`** and sweeps abandoned temporary files.
+1. **Create or restore a book (airplane mode works).** Launch ExpenseFlow on a screen-locked, private device profile. Enter a book name (for example `Main Street Shop`), choose a default book currency (`USD`, `EUR`, or `JPY`), and enter a first category (`Supplies`), then tap **Create book**. The app opens an empty ledger (`Your book is empty`) with **Record expense**. To recover an existing book on a fresh installation instead, tap **Backup and restore**.
+2. **Record a purchase and attach its receipt.** Tap **Record expense**, enter the amount using a decimal point for `USD`/`EUR` (`12.34`) or whole units for `JPY` (`900`), confirm currency, `YYYY-MM-DD` business date, category, merchant, and optional note, and tap **Save on this device**. Invalid inputs keep entered text and focus the first invalid field; duplicate taps reuse the form's single UUID so retries stay idempotent. On commit, **Expense** opens showing **Saved on this device**, committed details, and **Attach receipt image** to pick a JPEG or PNG (up to 8 MiB and 16 megapixels) through the system document picker.
+3. **Correct entries or manage categories.** From **Expense**, tap **Edit expense**, update fields, tap **Save on this device**, and confirm **Save correction** (incrementing `revision` in place; stale revisions fail closed). Open **Categories** from the top bar to add, rename, archive, or reactivate categories; historical expenses keep archived category labels while new-entry pickers show active categories only. If every active category is archived, the ledger guides straight to **Categories** and offers **Continue to record expense** once an active category exists.
+4. **Review month-end totals and export CSV.** Tap **Monthly review** in the top bar, enter `YYYY-MM` (invalid months report `Enter a valid month as YYYY-MM.`) and an optional merchant substring (case-insensitive ASCII literal match), and tap **Apply filters**.
+   - **Filtered period export (`expenseflow-YYYY-MM-CUR.csv`):** Open a currency card (**View all `USD` expenses**) or a category row to return to **Expenses** filtered by both month and currency (plus any active category and merchant substring), then tap **Export filtered month and currency**. ExpenseFlow streams all matching rows across 50-row pages inside one SQLite transaction (`business_date DESC, id DESC`). (Tapping **View expenses for this month** shows all currencies together without enabling the single-currency filtered export button.)
+   - **Selected-row export (`expenseflow-selection.csv`):** Check specific rows across the ledger (selections persist across filter changes and track each row's `(id, revision)`), then tap **Export selected (N)**. ExpenseFlow verifies every selected revision in one SQLite transaction (`readSelection`), orders the rows by `business_date DESC, id DESC`, and—when a month filter is active—warns in the preview how many selected rows fall outside the visible filter (`Selected expenses outside the visible filter: N` with per-currency counts).
+   - **Confirmation preview:** Both CSV exports open a preview showing any active filter summary, row count, date span (`firstDate – lastDate`), per-currency formatted totals, out-of-filter selection counts where applicable, and the notice that receipt images are excluded and anyone with the file can read it. If zero rows match (`count == 0`), ExpenseFlow reports `No expenses match this filter.` without opening the system file chooser.
+5. **Confirmed outcomes, cancellation, interruption, and errors.**
+   - **Saved:** Tapping **Choose destination** and completing the native save picker shows a **`CSV saved`** snackbar on **Expenses** or **`Backup saved`** status on **Backup and restore**.
+   - **Canceled:** Tapping **Cancel** in the confirmation dialog or backing out of the system chooser reports **`Transfer canceled.`**, deletes temporary staging files (`expenseflow-transfer/transfer-*`), and writes nothing.
+   - **Interrupted:** If Android destroys the activity while the OS picker is open, relaunching shows **`File transfer interrupted`** and sweeps abandoned temporary files.
+   - **Storage or validation failure:** Stale selections, corrupt backups, or disk-full errors (`ENOSPC` / `SQLITE_FULL`) display an accessible error notice, clean up staging files, and leave committed SQLite records and unsaved form fields intact.
 
 ## Services, storage, and configuration
 
@@ -42,38 +46,39 @@ A retail owner buying supplies or transit passes during a shift needs two things
 | --- | --- |
 | **Client** | Native Flutter app targeting Android (min API 24, target API 36) and iOS. Release Android manifests declare no `INTERNET`, camera, or broad storage permissions. |
 | **Required services** | **None.** Local SQLite owns all reads and writes; the host OS provides only the system document chooser (`ACTION_OPEN_DOCUMENT`/`ACTION_CREATE_DOCUMENT` on Android; `UIDocumentPickerViewController` on iOS). |
-| **Operator** | Single owner or assigned operator on a private, screen-locked device profile. |
+| **Operator & ownership** | One private expense book per device (`book.singleton = 1`), operated by a single shop owner or assigned operator on a screen-locked device profile. |
 | **Where data lives** | Private SQLite database `expenseflow.sqlite` (Android app databases directory; iOS `Application Support/ExpenseFlowLedger/` with `isExcludedFromBackup = true`) and transient transfer staging (`expenseflow-transfer/transfer-*`). Android `allowBackup="false"`, `backup_rules.xml`, and `data_extraction_rules.xml` exclude app data from OS cloud backup and device transfer. |
-| **Configuration** | `public/expenseflow.model.json` supplies all authored `en-US` UI copy and validation messages (validated at startup by `LedgerCopy.decode`). Android `android/app/build.gradle.kts` defines the default `it` preview flavor (`com.gopichandretailapps.expenseflow.it`) and release-only `store` flavor configured via `EXPENSEFLOW_STORE_APPLICATION_ID`, `EXPENSEFLOW_STORE_LAST_VERSION_CODE`, `EXPENSEFLOW_STORE_KEYSTORE`, `EXPENSEFLOW_STORE_KEY_ALIAS`, `EXPENSEFLOW_STORE_KEYSTORE_PASSWORD`, `EXPENSEFLOW_STORE_KEY_PASSWORD`, and `EXPENSEFLOW_STORE_CERT_SHA256`. |
+| **Configuration** | `public/expenseflow.model.json` supplies all authored `en-US` UI copy and validation messages (validated at startup by `LedgerCopy.decode`). Android `android/app/build.gradle.kts` defines the default `it` local-testing flavor (`com.gopichandretailapps.expenseflow.it`) and release-only `store` flavor configured via `EXPENSEFLOW_STORE_APPLICATION_ID`, `EXPENSEFLOW_STORE_LAST_VERSION_CODE`, `EXPENSEFLOW_STORE_KEYSTORE`, `EXPENSEFLOW_STORE_KEY_ALIAS`, `EXPENSEFLOW_STORE_KEYSTORE_PASSWORD`, `EXPENSEFLOW_STORE_KEY_PASSWORD`, and `EXPENSEFLOW_STORE_CERT_SHA256`. |
 | **Startup order & health** | Loads `public/expenseflow.model.json` -> sweeps abandoned `expenseflow-transfer/transfer-*` directories -> opens `expenseflow.sqlite` with `PRAGMA foreign_keys = ON` and `PRAGMA secure_delete = ON` (applying schema v2 or upgrading v1 -> v2) -> consumes interrupted Android transfer state -> renders `SetupPage` or `LedgerPage`. If opening fails, the startup screen preserves on-device files and offers **Retry**. |
 
 ## Files leaving the device, confidentiality, and recovery
 
 | Export type | Contents and exclusions | Who can read it and integrity |
 | --- | --- | --- |
-| **CSV export** (`expenseflow-selection.csv` or `expenseflow-YYYY-MM-CUR.csv`) | 8 columns: `id,business_date,merchant,category,currency,amount,minor_units,note`. Excludes `book_id`, `category_id`, `revision`, and all receipt bytes. Quotes fields and prefixes formula-like values (`=`, `+`, `-`, `@`, full-width variants, leading tab/CR/LF) with `'`. | **Plaintext UTF-8 CSV.** Anyone with access to the chosen file or folder can read it. |
-| **Recovery backup** (`expenseflow-YYYY-MM-DD.efbackup`, V2 format) | Binary-framed stream (`ExpenseFlow Backup 2\n`) holding the book, all categories (active and archived), all expenses (IDs, dates, currency, minor units, revisions, timestamps), and raw JPEG/PNG receipt bytes, ending with a 32-byte SHA-256 checksum. | **Readable, unencrypted file.** ExpenseFlow has no password or encryption secret; the SHA-256 digest detects accidental damage or truncation, not unauthorized access. Save backups only to a destination you control. |
+| **CSV export** (`expenseflow-selection.csv` or `expenseflow-YYYY-MM-CUR.csv`) | 8 columns with CRLF (`\r\n`) endings: `id,business_date,merchant,category,currency,amount,minor_units,note`. Quotes text fields (`"` -> `""`), leaves `amount` and `minor_units` unquoted, and prefixes formula-like text (`=`, `+`, `-`, `@`, full-width variants, leading tab/CR/LF) with `'`. Excludes `book_id`, `category_id`, `revision`, and all receipt bytes/digests. | **Plaintext UTF-8 CSV.** Anyone with access to the user-chosen file or folder can read it. |
+| **Recovery backup** (`expenseflow-YYYY-MM-DD.efbackup`, V2 format) | Binary-framed stream (`ExpenseFlow Backup 2\n`) holding the book, all categories (active and archived), all expenses (IDs, category IDs, dates, currency, minor units, merchant, note, revisions, timestamps), and **raw JPEG/PNG receipt image bytes**, ending with a 32-byte SHA-256 checksum. | **Readable, unencrypted file including receipt bytes.** ExpenseFlow has no password or encryption secret; the SHA-256 digest detects accidental damage or truncation, not unauthorized access. Export backups only to a user-chosen destination you control. |
+
+### What an accountant can reconcile today vs. future importer requirements
+
+- **Reconcilable today from the 8-column CSV:** Using `id,business_date,merchant,category,currency,amount,minor_units,note`, an accountant can trace each line item by stable expense UUID (`id`) and timezone-independent `business_date` (`YYYY-MM-DD`), sum exact integer `minor_units` per `currency` (`USD`, `EUR`, and `JPY` kept strictly separate) and `category` display name (including archived historical categories), and tie those sums back to the CSV confirmation totals and **Monthly review** currency/category totals without floating-point drift. Because CSV omits receipt images and hashes, receipt proof must be verified inside ExpenseFlow or from a `.efbackup` archive.
+- **Identifiers a future accounting importer needs:** Automated, idempotent ingestion into an external accounting ledger requires `book_id` (`book.id` UUID to namespace books/devices), `expense_id` (`id` UUID, already emitted), `business_date`, `category` plus immutable `category_id` (`expense.category_id` UUID so category renames/archives remain stable), `currency`, `minor_units`, and monotonic `revision` (`expense.revision >= 1` so edited purchases upsert cleanly and stale exports never overwrite newer state). Today's 8-column CSV omits `book_id`, `category_id`, and `revision`. See [Architecture §9](docs/03-ARCHITECTURE.md#9-accounting-import-mapping-and-future-shared-edition).
 
 **Recovering from a lost or wiped device:** Clearing app data or uninstalling ExpenseFlow erases `expenseflow.sqlite`. To recover on a fresh installation:
 
-1. Keep an off-device copy of your latest `.efbackup` file before trouble occurs (entries created after that backup must be re-entered).
-2. On the new installation's setup screen, tap **Backup and restore** -> **Choose backup to restore** and select the `.efbackup` file.
+1. Keep an off-device copy of your latest `.efbackup` file in a private location you control (entries created after that backup must be re-entered).
+2. On the new installation's setup screen, tap **Backup and restore** -> **Choose backup to restore** and select the `.efbackup` file (supports V2 archives and legacy V1 JSON backups).
 3. ExpenseFlow validates every frame, digest, schema rule, foreign key, and receipt image inside isolated temporary storage before showing **Restore preview**.
-4. Confirm the book name, currency, record counts, and currency totals match, then tap **Restore book**. Existing configured books can preview an archive for inspection, while **Restore book** remains blocked so two books never silently merge.
+4. Confirm the book name, currency, record counts, and currency totals match, then tap **Restore book**. Existing configured books can inspect **Restore preview**, while **Restore book** remains blocked so two books never silently merge.
 
-## Integrations: available vs. proposed
+## Integrations and future work
 
-- **Available today:** User-initiated CSV reporting export and user-initiated V2 backup / V1+V2 restore through the native document chooser. Nothing is transmitted automatically or in the background.
-- **Proposed (not implemented in this edition):**
-  - **Optional accounting import mapping:** Importing ExpenseFlow data into an external accounting ledger requires `book_id`, `expense_id`, `business_date`, `category` (`category_id`), `currency`, `minor_units`, and `revision`. Today's 8-column CSV omits `book_id`, `category_id`, and `revision`, and sibling portfolio services (`FinCore` and `RetailPulse`) do not yet expose an expense-import consumer endpoint. See [Architecture §8](docs/03-ARCHITECTURE.md#8-accounting-import-mapping-and-future-shared-edition).
-  - **Future shared / multi-user edition:** Requires explicit operator opt-in, book/store ownership rules, scoped receipt access, and credential/grant revocation before any background or foreground sync is added.
-
-## Next retail improvement
-
-The highest-value next improvement is adding **passphrase-protected encrypted backup envelopes** paired with **accounting import identifiers (`book_id`, `category_id`, `revision`)** in a versioned export:
-
-- **Why it helps on shift:** Shop owners frequently store recovery files in shared folders or cloud drives; encrypting `.efbackup` with an authenticated cipher protects supplier and receipt details if the backup medium is exposed, while emitting stable book/category/revision fields enables idempotent month-end accounting imports without duplicate postings.
-- **How benefit is demonstrated:** Wrong passphrases and 1-byte tamper mutations must fail decryption without altering the destination book, intact encrypted archives must restore identical IDs, revisions, minor units, and receipt digests, and re-importing the same accounting period twice must produce zero duplicate rows.
+- **Available today (this edition):**
+  - Local-only private SQLite ledger (one book per device, zero network permissions, no account or sign-in).
+  - User-initiated CSV reporting export (`expenseflow-YYYY-MM-CUR.csv` / `expenseflow-selection.csv`) and user-initiated V2 backup / V1+V2 restore through the native OS document chooser. Nothing is transmitted automatically or in the background.
+- **Future work (not implemented in this edition):**
+  - **Optional accounting integration:** Adding an accounting-import export profile containing `book_id`, `category_id`, and `revision` alongside `expense_id`, `business_date`, `category`, `currency`, and `minor_units` for an idempotent external accounting consumer (no external accounting importer endpoint exists today). See [Architecture §9](docs/03-ARCHITECTURE.md#9-accounting-import-mapping-and-future-shared-edition) and [Privacy boundaries §8](docs/03-ARCHITECTURE.md#8-privacy-native-storage-trust-boundaries-and-egress).
+  - **Encrypted backups:** Wrapping `.efbackup` archives in a passphrase-protected, authenticated encryption envelope so supplier and receipt bytes stay protected in shared folders or cloud drives, failing closed on wrong passphrases or 1-byte tamper mutations without touching the destination book.
+  - **Optional shared / multi-user sync:** Adding optional multi-device or team sync requires explicit operator opt-in, server-enforced book/store ownership rules, scoped receipt access, and credential/grant revocation before any background or foreground sync is introduced.
 
 ## Build, run, and verify
 
@@ -95,7 +100,7 @@ flutter test --no-pub -d <expenseflow-emulator-serial> --reporter expanded `
   integration_test/month_end_test.dart `
   integration_test/sqlite_ledger_test.dart
 
-# 4. Build the local IT preview APK
+# 4. Build the local debug APK (it flavor)
 flutter build apk --debug --target-platform android-x64 --no-pub
 ```
 
